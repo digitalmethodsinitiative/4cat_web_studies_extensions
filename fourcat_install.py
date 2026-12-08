@@ -115,6 +115,131 @@ if __name__ == "__main__":
 		print("Selenium will continue in headless mode unless virtual display is installed later.")
 		return False
 
+	def get_package_version(package):
+		"""
+		Read a version from APT, for tools that cannot report their own
+
+		:param str package:  Name of the APT package
+		:return str:  Package name and version, or None if unavailable
+		"""
+		if shutil.which("dpkg-query") is None:
+			return None
+
+		try:
+			result = subprocess.run(["dpkg-query", "--showformat=${Version}", "--show", package],
+									stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+		except Exception:
+			return None
+
+		if result.returncode != 0:
+			return None
+
+		version = result.stdout.decode("utf-8", errors="replace").strip()
+		return f"{package} {version}" if version else None
+
+	def get_tool_version(tool, label, version_command=None, package=None):
+		"""
+		Describe an installed command line tool, if it is available
+
+		Reports both whether the tool is usable and a human readable one line
+		description, so the same call can be used to detect a tool and to
+		report it in the log.
+
+		:param str tool:  Name of the executable to look for
+		:param str label:  Name of the tool, used in the description
+		:param list version_command:  Command that makes the tool print its
+		version. When None the tool is not run at all, for tools such as Xvfb
+		that have no version flag and would try to start a display server.
+		:param str package:  APT package to read the version from when the tool
+		does not report a usable one itself
+		:return tuple:  (bool: usable, str: description)
+		"""
+		tool_path = shutil.which(tool)
+		if tool_path is None:
+			return False, f"{label}: not installed"
+
+		usable = True
+		version = None
+		if version_command:
+			try:
+				result = subprocess.run(version_command, stdout=subprocess.PIPE,
+										stderr=subprocess.PIPE, timeout=60)
+			except Exception as e:
+				return False, f"{label}: installed at {tool_path}, but could not be run ({e})"
+
+			usable = (result.returncode == 0)
+			if usable:
+				# only trust stdout: Firefox prints sandbox warnings to stderr
+				for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+					if re.search(r"[0-9]+\.[0-9]+", line):
+						version = line.strip()
+						break
+
+		if version is None and package:
+			version = get_package_version(package)
+
+		if version is None:
+			return usable, f"{label}: installed at {tool_path} (version unknown)"
+
+		return usable, f"{label}: {version} [{tool_path}]"
+
+	def report_environment(stage):
+		"""
+		Log the versions of everything this extension's scrapers depend on
+
+		migrate.py captures this output, so it ends up in 4CAT's restart log.
+		That makes it possible to see which browser stack a 4CAT server is
+		actually running from the web interface, without shell access.
+
+		:param str stage:  Short description of when this report was made
+		"""
+		print("")
+		print(f"--- web studies extension environment ({stage}) ---")
+		for tool, label, version_command, package in (
+			("firefox", "Firefox", ["firefox", "--version"], "firefox"),
+			("geckodriver", "Geckodriver", ["geckodriver", "--version"], None),
+			("Xvfb", "Xvfb", None, "xvfb"),
+		):
+			print("  " + get_tool_version(tool, label, version_command, package)[1])
+
+		try:
+			import selenium
+			print(f"  Selenium (Python package): {selenium.__version__}")
+		except Exception as e:
+			print(f"  Selenium (Python package): not available ({e})")
+
+		# Selenium needs to create a temporary browser profile per job; when it
+		# cannot, it falls back to a private browsing window, and Firefox then
+		# starts on a privileged page where WebDriver cannot run scripts. Check
+		# the directory those profiles are created in, so that failure mode is
+		# visible here instead of only as a crashed processor.
+		try:
+			data_path = str(config.get("PATH_DATA"))
+			probe = os.path.join(data_path, f".selenium_profile_write_test_{os.getpid()}")
+			try:
+				os.makedirs(probe)
+				os.rmdir(probe)
+				print(f"  Browser profile directory: writable ({data_path})")
+			except Exception as e:
+				print(f"  Browser profile directory: NOT WRITABLE ({data_path}): {e}")
+				print("    Selenium cannot create temporary browser profiles there; fix the")
+				print("    permissions of that directory, or set selenium.firefox_profile_path.")
+		except Exception as e:
+			print(f"  Browser profile directory: could not be determined ({e})")
+
+		# the Selenium settings that are actually in effect
+		try:
+			config.with_db()
+			for setting in ("selenium.browser", "selenium.selenium_executable_path",
+							"selenium.firefox_binary_path", "selenium.firefox_profile_path",
+							"selenium.use_virtual_display"):
+				print(f"  {setting}: {config.get(setting, None)!r}")
+		except Exception as e:
+			print(f"  4CAT Selenium settings: could not be read ({e})")
+
+		print(f"--- end environment ({stage}) ---")
+		print("")
+
 	if args.component == "frontend":
 		# Frontend still needs packages though only to import modules successfully
 		if not args.no_pip:
@@ -150,39 +275,23 @@ if __name__ == "__main__":
 			print("Please install Firefox and geckodriver manually following Mozilla's instructions: https://packages.mozilla.org/")
 			exit(1)
 
+	# Always report what is installed, so the versions in use are visible in
+	# 4CAT's restart log even when this installer has nothing left to do
+	report_environment("before installation")
+
 	firefox_installed = False
 	geckodriver_installed = False
 	xvfb_installed = False
 	if not args.force:
 		# Check if Firefox, Geckodriver, and Xvfb are already installed
 		print("Checking if Firefox, Geckodriver, and Xvfb are already installed")
-		firefox_path = shutil.which("firefox")
-		if firefox_path is not None:
-			command = "firefox --version"
-			result = subprocess.run(command.split(" "), stdout=subprocess.PIPE,
-									stderr=subprocess.PIPE)
-
-			if result.returncode == 0:
-				print("Firefox is already installed")
-				firefox_installed = True
-
-		geckodriver_path = shutil.which("geckodriver")
-		if geckodriver_path is not None:
-			command = "geckodriver --version"
-			result = subprocess.run(command.split(" "), stdout=subprocess.PIPE,
-									stderr=subprocess.PIPE)
-
-			if result.returncode == 0:
-				print("Geckodriver is already installed")
-				geckodriver_installed = True
-
-		xvfb_path = shutil.which("Xvfb")
-		if xvfb_path is not None:
-			print("Xvfb is already installed")
-			xvfb_installed = True
+		firefox_installed = get_tool_version("firefox", "Firefox", ["firefox", "--version"])[0]
+		geckodriver_installed = get_tool_version("geckodriver", "Geckodriver", ["geckodriver", "--version"])[0]
+		xvfb_installed = shutil.which("Xvfb") is not None
 
 	if firefox_installed and geckodriver_installed and xvfb_installed:
 		print("Firefox, Geckodriver, and Xvfb already installed. No action required.")
+		print("Run this script with --force to reinstall them at their latest versions.")
 		exit(0)
 
 	# Install additional packages (including fonts and shaping libraries for wide script coverage)
@@ -326,4 +435,5 @@ if __name__ == "__main__":
 	config.set('selenium.browser', 'firefox')
 	config.set('selenium.use_virtual_display', bool(xvfb_available))
 	print("Firefox and Geckodriver installation complete")
+	report_environment("after installation")
 	exit(0)
