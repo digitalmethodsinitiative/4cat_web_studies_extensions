@@ -132,6 +132,16 @@ class ScreenshotWithSelenium(SeleniumSearch):
                "tooltip": 'If enabled, a Firefox extension will attempt to "agree" to any cookie walls automatically.'
             }
 
+        if config.get("selenium.display_advanced_options", default=False):
+            options["anti_detection"] = {
+                "type": UserInput.OPTION_TOGGLE,
+                "default": False,
+                "help": "Attempt to avoid bot detection",
+                "tooltip": "Applies best-effort measures to make the browser look less automated. "
+                           "Effectiveness is not guaranteed and varies per site; which measures were "
+                           "applied is recorded in the log.",
+            }
+
         return options
 
     def get_items(self, query):

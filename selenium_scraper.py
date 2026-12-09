@@ -54,6 +54,7 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
     last_scraped_url = None
     browser = None
     eager_selenium = False
+    anti_detection = False
     selenium_log = None
     config = None
     _setup_done = False
@@ -506,11 +507,14 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         else:
             return False
 
-    def start_selenium(self, browser=None, eager=None, proxy=None, config=None):
+    def start_selenium(self, browser=None, eager=None, proxy=None, config=None, anti_detection=None):
         """
         Start a browser with Selenium
 
         :param bool eager:  Eager loading? If None, uses class attribute self.eager_selenium (default False)
+        :param bool anti_detection:  Apply best-effort anti bot detection measures? If None, uses class
+        attribute self.anti_detection (default False). See apply_anti_detection() for what this does;
+        detection pressure depends on the site being scraped, so this is designed to be set per datasource.
         """        
         # Ensure we have a config object
         if not self._setup_done:
@@ -528,6 +532,11 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         if eager is not None:
             # Update eager loading
             self.eager_selenium = eager
+
+        if anti_detection is not None:
+            # Update anti detection measures; must be known before the browser starts,
+            # as some measures need capabilities set on the browser options
+            self.anti_detection = anti_detection
 
         if browser is not None:
             # Update browser type
@@ -584,10 +593,12 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         options.add_argument("--disable-extensions")
 
         # Base preferences
-        options.set_preference("dom.webdriver.enabled", False)
-        options.set_preference('useAutomationExtension', False)
         options.set_preference("browser.cache.disk.enable", False)
         options.set_preference("browser.cache.memory.enable", False)
+
+        if self.anti_detection:
+            # WebDriver BiDi is needed to register preload scripts; see apply_anti_detection()
+            options.enable_bidi = True
 
         # Note: do not start the browser in private mode when no profile is available. Firefox then 
         # opens on about:privatebrowsing, which runs in a privileged scope and WebDriver then refuses 
@@ -970,8 +981,62 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         self.driver.set_window_size(1920, 1080)
         self.driver.maximize_window()
 
+        if self.anti_detection:
+            self.apply_anti_detection()
+
         self.selenium_log.debug(f"Applied page load timeout: {page_timeout}s")
         self.selenium_log.debug(f"Applied implicit wait: {implicit_wait}s")
+
+    def apply_anti_detection(self):
+        """
+        Apply best-effort measures to make the browser look less automated
+
+        Only called when anti detection is enabled (see start_selenium). Each measure is
+        applied on its own and failures are logged and skipped: none of these are worth
+        losing a scrape over, and their effectiveness is not guaranteed in any case. It
+        varies per site, and per browser and webdriver version.
+
+        What was applied is recorded in the log as provenance, so it is possible to tell
+        afterwards what the browser was presenting itself as while collecting a dataset.
+
+        :return list:  Descriptions of the measures that were applied
+        """
+        if not self.driver:
+            return []
+
+        applied = []
+        failed = []
+
+        # Hide navigator.webdriver from page scripts. This needs a WebDriver BiDi preload
+        # script, which runs before the page's own scripts on every navigation; an
+        # execute_script call runs too late to beat a check made while the page loads, and
+        # does not survive the navigation anyway.
+        try:
+            self.driver.script.add_preload_script(function_declaration=(
+                "() => { Object.defineProperty(navigator, 'webdriver', {get: () => undefined}); }"
+            ))
+            applied.append("masked navigator.webdriver")
+        except Exception as e:
+            failed.append(f"could not mask navigator.webdriver ({e})")
+
+        for measure in applied:
+            self.selenium_log.info(f"Anti detection: {measure}")
+        for measure in failed:
+            self.selenium_log.warning(f"Anti detection: {measure}")
+
+        summary = []
+        if applied:
+            summary.append("Anti detection measures applied (effectiveness not guaranteed): "
+                           + "; ".join(applied))
+        if failed:
+            summary.append("Anti detection measures that could not be applied: " + "; ".join(failed))
+        for message in summary:
+            if getattr(self, "log", None):
+                self.log.info(f"Selenium: {message}")
+            elif getattr(self, "dataset", None):
+                self.dataset.log(f"Selenium: {message}")
+
+        return applied
 
     def quit_selenium(self, kill_browser=False):
         """
@@ -1787,7 +1852,11 @@ class SeleniumSearch(SeleniumWrapper, Search, metaclass=abc.ABCMeta):
             raise ProcessorException("Selenium not available; please ensure browser and webdriver are installed and configured in settings")
         
         try:
-            self.start_selenium(eager=self.eager_selenium)
+            # datasources may offer anti detection as a processor option; if they do not,
+            # the class attribute (default False) is used
+            self.start_selenium(eager=self.eager_selenium,
+                                anti_detection=(getattr(self, "parameters", None) or {}).get(
+                                    "anti_detection", self.anti_detection))
         except ProcessorException as e:
             self.quit_selenium()
             raise e

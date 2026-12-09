@@ -106,6 +106,16 @@ class ScreenshotURLs(BasicProcessor):
                 "tooltip": "If enabled, a firefox extension [i don't care about cookies](https://addons.mozilla.org/nl/firefox/addon/i-dont-care-about-cookies/) will be used"
             }
 
+        if config.get("selenium.display_advanced_options", default=False):
+            options["anti_detection"] = {
+                "type": UserInput.OPTION_TOGGLE,
+                "default": False,
+                "help": "Attempt to avoid bot detection",
+                "tooltip": "Applies best-effort measures to make the browser look less automated. "
+                           "Effectiveness is not guaranteed and varies per site; which measures were "
+                           "applied is recorded in the log.",
+            }
+
         return options
 
     @classmethod
@@ -190,7 +200,8 @@ class ScreenshotURLs(BasicProcessor):
         self.dataset.update_status("Starting Selenium Webdriver.")
         webdriver = SeleniumWrapper()
         try:
-            webdriver.start_selenium(config=self.config)
+            webdriver.start_selenium(config=self.config,
+                                     anti_detection=self.parameters.get("anti_detection", False))
             if ignore_cookies:
                 webdriver.enable_firefox_extension(
                     self.config.get('selenium.firefox_extensions').get('i_dont_care_about_cookies', {}).get('path'))

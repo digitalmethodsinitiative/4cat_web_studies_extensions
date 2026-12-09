@@ -101,6 +101,14 @@ class SearchWebArchiveWithSelenium(SeleniumSearch):
                 },
                 "default": "selenium_only"
             }
+            options["anti_detection"] = {
+                "type": UserInput.OPTION_TOGGLE,
+                "default": False,
+                "help": "Attempt to avoid bot detection",
+                "tooltip": "Applies best-effort measures to make the browser look less automated. "
+                           "Effectiveness is not guaranteed and varies per site; which measures were "
+                           "applied is recorded in the log.",
+            }
 
         return options
 
