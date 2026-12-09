@@ -557,16 +557,26 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         # Configure virtual display vs headless mode
         self.setup_virtual_display_mode(options, "firefox")
        
-        # Resolve profile first so we can decide whether to start in private mode.
-        # A user-configured path takes priority; if none is set, create a fresh temp profile
-        # for this session so each job gets a clean, isolated browser context.
+        # Resolve the profile to use. A user-configured path takes priority; if none is
+        # set, create a fresh temp profile for this session so each job gets a clean,
+        # isolated browser context. If even that fails we start without a profile
+        # argument, and geckodriver creates (and cleans up) a throwaway profile itself.
         profile_path = None
         try:
             profile_path = self.get_profile()
             if not profile_path:
                 profile_path = self._create_temp_profile()
         except Exception as e:
-            self.selenium_log.warning(f"Could not resolve Firefox profile: {e}")
+            # This is not fatal, but it is the sort of thing an admin needs to know
+            # about, so report it everywhere it may be read instead of only in
+            # selenium.log
+            message = f"Could not create a browser profile ({e}); falling back to a profile managed by geckodriver"
+            self.selenium_log.error(message)
+            if getattr(self, "log", None):
+                self.log.error(f"Selenium: {message}")
+            elif getattr(self, "dataset", None):
+                # user may be expecting a specific profile (processor log already logs to dataset as well)
+                self.dataset.log(f"Selenium: {message}")
 
         # Firefox-specific options
         options.add_argument('--no-sandbox')
@@ -579,23 +589,25 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         options.set_preference("browser.cache.disk.enable", False)
         options.set_preference("browser.cache.memory.enable", False)
 
-        if not profile_path:
-            # No profile available — use private mode for basic session isolation
-            options.add_argument("--private")
-            options.set_preference("browser.privatebrowsing.autostart", True)
+        # Note: do not start the browser in private mode when no profile is available. Firefox then 
+        # opens on about:privatebrowsing, which runs in a privileged scope and WebDriver then refuses 
+        # to execute scripts. Passing no profile argument causes geckodriver to create a fresh profile 
+        # per session and removes it on quit.
         # Optionally adjust prefs that reduce disruptive dialogs; kept behind config for stealth
         if self.config.get('selenium.reduce_dialog_prefs', False):
             options.set_preference("dom.webnotifications.enabled", False)
             options.set_preference("dom.push.enabled", False)
             # Disabling beforeunload prevents sites from prompting on leave; toggle off if detection suspected
             options.set_preference("dom.disable_beforeunload", True)
+
         # Configure unhandled prompt behavior (internal to webdriver; page JS cannot read)
         try:
             behavior = self.config.get('selenium.unhandled_prompt_behavior', 'dismiss') if self.config else 'dismiss'
             # W3C capability name
             options.set_capability('unhandledPromptBehavior', behavior)
-        except Exception:
-            pass
+        except Exception as e:
+            self.selenium_log.warning(f"Could not set unhandledPromptBehavior: {e}")
+            # fallback to default (dismiss)
 
         # TODO: setting to block images; REMOVE for screenshot capture
         # options.set_preference("permissions.default.image", 2)  # Block images for speed
@@ -883,6 +895,8 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
             base_dir = tempfile.gettempdir()
 
         # Create the directory ourselves with an index suffix to guarantee a unique path.
+        import tempfile
+
         profile_path = None
         index = 0
         while profile_path is None:
@@ -895,17 +909,21 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
                 index += 1
                 if index > 1000:
                     # fall back to a guaranteed-unique temp directory
-                    import tempfile
                     profile_path = tempfile.mkdtemp(prefix=f"{base_name}_")
+            except OSError as e:
+                # The preferred location cannot hold a profile at all. Log and
+                # fall back to the system temp directory rather than let the browser 
+                # start without a profile.
+                self.selenium_log.error(f"Could not create a browser profile in {base_dir} ({e}); "
+                                        f"using the system temp directory instead")
+                profile_path = tempfile.mkdtemp(prefix=f"{base_name}_")
 
         self._temp_profile_path = profile_path
         self._temp_profile_is_temp = True
         self.selenium_log.info(f"Created temporary Firefox profile: {profile_path}")
-        try:
-            if hasattr(self, 'dataset') and self.dataset:
-                self.dataset.log(f"Created temporary Firefox profile: {profile_path}")
-        except Exception:
-            pass
+        if hasattr(self, 'dataset') and self.dataset:
+            self.dataset.log(f"Created temporary Firefox profile: {profile_path}")
+
         return profile_path
 
     def _remove_temp_profile(self):
@@ -951,10 +969,7 @@ class SeleniumWrapper(metaclass=abc.ABCMeta):
         # Set window size to common resolution; maximize if possible
         self.driver.set_window_size(1920, 1080)
         self.driver.maximize_window()
-        
-        # Remove webdriver detection
-        self.driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-        
+
         self.selenium_log.debug(f"Applied page load timeout: {page_timeout}s")
         self.selenium_log.debug(f"Applied implicit wait: {implicit_wait}s")
 
