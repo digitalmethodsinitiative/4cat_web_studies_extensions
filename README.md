@@ -30,33 +30,12 @@ Web Studies is a companion extension to the [4CAT Capture and Analysis Toolkit](
 These extensions are designed to work with [4CAT v1.58](https://github.com/digitalmethodsinitiative/4cat/releases/tag/v1.58) or later.
 
 For instructions on adding the "I do not care about cookies" browser extension, [see below](https://github.com/digitalmethodsinitiative/4cat_web_studies_extensions/blob/main/README.md#browser-extensions).
-## Docker installation
-1. Download/clone extensions into both 4CAT backend and frontend containers
-  - `docker exec 4cat_backend git clone https://github.com/digitalmethodsinitiative/4cat_web_studies_extensions.git extensions/web_studies/`
-  - `docker exec 4cat_frontend git clone https://github.com/digitalmethodsinitiative/4cat_web_studies_extensions.git extensions/web_studies/`
-2. Restart 4CAT containers
-  - `docker compose restart` from 4CAT directory where `docker-compose.yml` and `.env` files were previously downloaded
-  - If `firefox`, `geckodriver`, and `xvfb` are already installed, the installer exits without making changes
-  - This will automatically install necessary dependencies, Firefox, Geckodriver, and attempt to install `xvfb`
-  - If `xvfb` installs successfully, Selenium virtual display is enabled automatically (`selenium.use_virtual_display = true`)
-  - If `xvfb` installation fails, installation continues and Selenium falls back to headless mode
-3. Activate desired new datasources from the 4CAT Control Panel
-  - Control Panel -> Settings -> Data sources
-
-## Direct/manual installation
-1. Download or clone this repository and copy the folders into the `extensions` folder in your 4CAT directory
-  - `git clone https://github.com/digitalmethodsinitiative/4cat_web_studies_extensions.git extensions/web_studies/`
-2. Run 4CAT's migrate script to install necessary packages
-  - `python helper-scripts/migrate.py`
-  - If `firefox`, `geckodriver`, and `xvfb` are already installed, the installer exits without making changes
-  - Note: `fourcat_insall.py` is only designed to run on linux systems. For other systems you will need set up the following:
-    - Install python packages from `requirements.txt`
-    - Download Firefox
-    - Download the appropriate Geckodriver compatible with that version of Firefox (https://github.com/mozilla/geckodriver/releases/)
-    - Optionally install `xvfb` to use Selenium virtual display mode
-    - Adjust settings in 4CAT interface via `Control Panel -> Settings -> selenium` to point to Firefox/Geckodriver programs
-3. Activate desired datasources from the 4CAT Control Panel
-  - Control Panel -> Settings -> Data sources
+## 4CAT UI
+First you need to ensure that you are able to manage extensions. In `Control Panel` -> `Settings` under `User privileges` check that "Can manager extensions" is turned on for your user (i.e. view settings for `user:your-username`). 
+1. Navigate to `Control Panel` -> `Extensions`
+2. Go to the "Install new extension" section and copy this repo's URL (https://github.com/digitalmethodsinitiative/4cat_web_studies_extensions)
+3. Click "Install"
+4. After 4CAT has installed and restarted, you should see "DMI 4CAT Web Studies Extensions" enabled in `Control Panel` -> `Settings` under `Extensions`. You can also enable the new datasources in `Control Panel` -> `Settings` section `Data sources`. Enabling and disabling data sources requires an additional restart.
   
 ## Browser extensions
 Some datasources/processors can make use of a [Firefox extension that removes cookies](https://addons.mozilla.org/en-US/firefox/addon/istilldontcareaboutcookies/). To install:
